@@ -219,8 +219,8 @@ export function RealtimeAssistantPanelView({
   const StatusIcon = status.icon;
 
   return (
-    <div className={`w-full overflow-hidden rounded-md border border-gray-200 bg-white shadow-lg ${className ?? ''}`}>
-      <div className="flex h-12 items-center gap-3 px-3" onMouseDown={onHeaderMouseDown}>
+    <div className={`flex w-full flex-col overflow-hidden rounded-md border border-gray-200 bg-white shadow-lg ${className ?? ''}`}>
+      <div className="flex h-12 shrink-0 items-center gap-3 px-3" onMouseDown={onHeaderMouseDown}>
         <Sparkles className="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-gray-900">
           Realtime Assistant
@@ -272,7 +272,7 @@ export function RealtimeAssistantPanelView({
       </div>
 
       {state.enabled && (
-        <div className="min-h-[76px] border-t border-gray-100 px-3 py-2">
+        <div className="flex min-h-[76px] min-w-0 flex-1 flex-col border-t border-gray-100 px-3 py-2">
           <div className="mb-1 flex items-center gap-2 text-xs text-gray-500">
             <StatusIcon
               className={`size-3.5 ${state.status === 'generating' ? 'animate-spin' : ''}`}
@@ -280,7 +280,7 @@ export function RealtimeAssistantPanelView({
             />
             <span>{state.status === 'error' ? 'Assistant unavailable' : status.label}</span>
           </div>
-          <div className="max-h-[68px] overflow-y-auto pr-1 text-sm leading-5 text-gray-800">
+          <div className="min-h-0 flex-1 overflow-y-auto pr-1 text-sm leading-5 text-gray-800">
             {state.status === 'error' && state.error ? (
               <span className="text-red-600">{state.error}</span>
             ) : state.suggestion ?? (
