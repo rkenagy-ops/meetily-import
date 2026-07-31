@@ -93,14 +93,36 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
     try {
       const backendState = await recordingService.getRecordingState();
 
-      setState(prev => ({
-        ...prev,
-        isRecording: backendState.is_recording,
-        isPaused: backendState.is_paused,
-        isActive: backendState.is_active,
-        recordingDuration: backendState.recording_duration,
-        activeDuration: backendState.active_duration,
-      }));
+      setState(prev => {
+        let status = prev.status;
+        let statusMessage = prev.statusMessage;
+
+        if (backendState.is_recording && [
+          RecordingStatus.IDLE,
+          RecordingStatus.COMPLETED,
+          RecordingStatus.ERROR,
+        ].includes(prev.status)) {
+          status = RecordingStatus.RECORDING;
+          statusMessage = undefined;
+        } else if (!backendState.is_recording && [
+          RecordingStatus.STARTING,
+          RecordingStatus.RECORDING,
+        ].includes(prev.status)) {
+          status = RecordingStatus.IDLE;
+          statusMessage = undefined;
+        }
+
+        return {
+          ...prev,
+          status,
+          statusMessage,
+          isRecording: backendState.is_recording,
+          isPaused: backendState.is_paused,
+          isActive: backendState.is_active,
+          recordingDuration: backendState.recording_duration,
+          activeDuration: backendState.active_duration,
+        };
+      });
 
       console.log('[RecordingStateContext] Synced with backend:', backendState);
     } catch (error) {
@@ -132,6 +154,19 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
     }
   };
 
+  // Explicit start state updates and startup synchronization must also enable
+  // polling. Tauri events remain the fast path, while this keeps the UI
+  // recoverable if an event is emitted before a listener is ready.
+  useEffect(() => {
+    if (!state.isRecording) {
+      stopPolling();
+      return;
+    }
+
+    startPolling();
+    return stopPolling;
+  }, [state.isRecording]);
+
   /**
    * Set up event listeners for backend state changes
    */
@@ -151,7 +186,6 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
             isActive: true,
             status: RecordingStatus.RECORDING,  // NEW: Set status to RECORDING
           }));
-          startPolling();
         });
         unsubscribers.push(unlistenStarted);
 
@@ -180,7 +214,6 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
               activeDuration: null,
             };
           });
-          stopPolling();
         });
         unsubscribers.push(unlistenStopped);
 
