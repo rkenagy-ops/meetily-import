@@ -163,9 +163,11 @@ export function useRecordingStart(
       console.log('Backend recording started successfully');
 
       // Update state after successful backend start
-      // Note: RECORDING status will be set by RecordingStateContext event listener
       console.log('Setting isRecordingState to true');
       setIsRecording(true); // This will also update the sidebar via the useEffect
+      // Update the shared UI state explicitly in case the backend event arrived
+      // before this page's listener finished subscribing.
+      setStatus(RecordingStatus.RECORDING);
       clearTranscripts(); // Clear previous transcripts when starting new recording
       setIsMeetingActive(true);
       Analytics.trackButtonClick('start_recording', 'home_page');
@@ -232,9 +234,10 @@ export function useRecordingStart(
             console.log('Auto-start backend recording result:', result);
 
             // Update UI state after successful backend start
-            // Note: RECORDING status will be set by RecordingStateContext event listener
             setMeetingTitle(generatedMeetingTitle);
             setIsRecording(true);
+            // Keep auto-start UI consistent even if the start event was missed.
+            setStatus(RecordingStatus.RECORDING);
             clearTranscripts();
             setIsMeetingActive(true);
             Analytics.trackButtonClick('start_recording', 'sidebar_auto');
@@ -319,9 +322,10 @@ export function useRecordingStart(
         console.log('Backend recording result:', result);
 
         // Update UI state after successful backend start
-        // Note: RECORDING status will be set by RecordingStateContext event listener
         setMeetingTitle(generatedMeetingTitle);
         setIsRecording(true);
+        // Keep direct sidebar starts independent of event subscription timing.
+        setStatus(RecordingStatus.RECORDING);
         clearTranscripts();
         setIsMeetingActive(true);
         Analytics.trackButtonClick('start_recording', 'sidebar_direct');

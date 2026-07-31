@@ -77,6 +77,11 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
       ...prev,
       status,
       statusMessage: message,
+      ...(status === RecordingStatus.RECORDING ? {
+        isRecording: true,
+        isPaused: false,
+        isActive: true,
+      } : {}),
     }));
   }, [state.status, state.isRecording, state.isPaused]);
 
