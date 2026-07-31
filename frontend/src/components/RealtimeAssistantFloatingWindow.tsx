@@ -115,6 +115,7 @@ export function RealtimeAssistantFloatingWindow() {
   const startDragging = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     if (target.closest('button, [role="switch"]')) return;
+    event.preventDefault();
     void getCurrentWindow().startDragging();
   };
 

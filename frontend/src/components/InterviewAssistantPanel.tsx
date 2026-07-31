@@ -220,7 +220,10 @@ export function RealtimeAssistantPanelView({
 
   return (
     <div className={`flex w-full flex-col overflow-hidden rounded-md border border-gray-200 bg-white shadow-lg ${className ?? ''}`}>
-      <div className="flex h-12 shrink-0 items-center gap-3 px-3" onMouseDown={onHeaderMouseDown}>
+      <div
+        className="flex h-12 shrink-0 cursor-grab select-none items-center gap-3 px-3 active:cursor-grabbing"
+        onMouseDown={onHeaderMouseDown}
+      >
         <Sparkles className="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-gray-900">
           Realtime Assistant
