@@ -1,7 +1,6 @@
 use super::{
     settings::{load_assistant_settings, AssistantModelMode},
     AssistantSuggestionRequest, AssistantSuggestionResponse, AssistantTranscript,
-    SuggestionTrigger,
 };
 use crate::database::repositories::setting::SettingsRepository;
 use crate::summary::llm_client::{generate_summary, LLMProvider};
@@ -36,11 +35,7 @@ pub async fn generate_suggestion<R: Runtime>(
     request: AssistantSuggestionRequest,
 ) -> Result<AssistantSuggestionResponse, String> {
     validate_request(&request)?;
-    let context = build_conversation_context(
-        &request.transcripts,
-        request.focus_start_time,
-        MAX_CONTEXT_CHARS,
-    );
+    let context = build_conversation_context(&request.transcripts, MAX_CONTEXT_CHARS);
     if context.trim().is_empty() {
         return Err("No transcript context is available for a suggestion".to_string());
     }
@@ -53,7 +48,7 @@ pub async fn generate_suggestion<R: Runtime>(
             .ok_or_else(|| format!("Assistant profile '{}' no longer exists", request.profile))?;
         let config = load_llm_config(app, pool, profile).await?;
         let system_prompt = profile.system_prompt.clone();
-        let user_prompt = build_user_prompt(request.trigger, &context);
+        let user_prompt = build_user_prompt(&context);
         let client = Client::new();
 
         generate_summary(
@@ -208,26 +203,11 @@ fn validate_request(request: &AssistantSuggestionRequest) -> Result<(), String> 
     Ok(())
 }
 
-fn build_user_prompt(trigger: SuggestionTrigger, context: &str) -> String {
-    let focus = match trigger {
-        SuggestionTrigger::Periodic => {
-            "SPEAKER is still speaking. Suggest how MIC could respond to the most recent FOCUS portion without assuming the turn is complete."
-        }
-        SuggestionTrigger::TurnEnd => {
-            "SPEAKER has finished this turn. Recommend MIC's best next response."
-        }
-        SuggestionTrigger::Manual => {
-            "MIC requested a refreshed suggestion based on the latest conversation."
-        }
-    };
-    format!("{focus}\n\nConversation transcript:\n{context}")
+fn build_user_prompt(context: &str) -> String {
+    format!("Conversation transcript:\n{context}")
 }
 
-fn build_conversation_context(
-    transcripts: &[AssistantTranscript],
-    focus_start_time: Option<f64>,
-    max_chars: usize,
-) -> String {
+fn build_conversation_context(transcripts: &[AssistantTranscript], max_chars: usize) -> String {
     let mut lines = Vec::new();
     let mut char_count = 0;
 
@@ -240,12 +220,8 @@ fn build_conversation_context(
             crate::audio::recording_state::TranscriptSource::Microphone => "MIC",
             crate::audio::recording_state::TranscriptSource::SystemAudio => "SPEAKER",
         };
-        let focus = focus_start_time
-            .is_some_and(|start| transcript.audio_end_time >= start)
-            .then_some(" [FOCUS]")
-            .unwrap_or_default();
         let line = format!(
-            "[{:.1}-{:.1}] {speaker}{focus}: {text}",
+            "[{:.1}-{:.1}] {speaker}: {text}",
             transcript.audio_start_time, transcript.audio_end_time
         );
         let line_chars = line.chars().count() + 1;
@@ -281,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn context_uses_role_labels_and_marks_the_focus_window() {
+    fn context_uses_role_labels_without_trigger_specific_markers() {
         let context = build_conversation_context(
             &[
                 transcript(
@@ -297,12 +273,12 @@ mod tests {
                     38.0,
                 ),
             ],
-            Some(30.0),
             MAX_CONTEXT_CHARS,
         );
 
         assert!(context.contains("MIC: I work on search systems"));
-        assert!(context.contains("SPEAKER [FOCUS]: How did you measure quality?"));
+        assert!(context.contains("SPEAKER: How did you measure quality?"));
+        assert!(!context.contains("[FOCUS]"));
     }
 
     #[test]
@@ -312,12 +288,19 @@ mod tests {
                 transcript(TranscriptSource::Microphone, "old response", 1.0, 2.0),
                 transcript(TranscriptSource::SystemAudio, "latest question", 3.0, 4.0),
             ],
-            None,
             45,
         );
 
         assert!(!context.contains("old response"));
         assert!(context.contains("latest question"));
+    }
+
+    #[test]
+    fn user_prompt_only_wraps_the_transcript() {
+        assert_eq!(
+            build_user_prompt("[1.0-2.0] SPEAKER: Hello"),
+            "Conversation transcript:\n[1.0-2.0] SPEAKER: Hello"
+        );
     }
 
     #[test]
