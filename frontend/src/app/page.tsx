@@ -21,6 +21,9 @@ import { TranscriptRecovery } from '@/components/TranscriptRecovery';
 import { indexedDBService } from '@/services/indexedDBService';
 import { toast } from 'sonner';
 import { useRouter } from 'next/navigation';
+import { RealtimeAssistantController } from '@/components/InterviewAssistantPanel';
+import { useIntelligentTranscriptRecorder } from '@/hooks/useIntelligentTranscriptRecorder';
+import { RealtimeSummaryPanel } from '@/components/RealtimeSummaryPanel';
 
 export default function Home() {
   // Local page state (not moved to contexts)
@@ -61,6 +64,7 @@ export default function Home() {
   } = useTranscriptRecovery();
 
   const router = useRouter();
+  const refinedTranscript = useIntelligentTranscriptRecorder();
 
   useEffect(() => {
     // Track page view
@@ -217,7 +221,12 @@ export default function Home() {
           isProcessingStop={isProcessingStop}
           isStopping={isStopping}
           showModal={showModal}
+          refinedTranscript={refinedTranscript}
         />
+
+        {recordingState.isRecording && <RealtimeSummaryPanel />}
+
+        {recordingState.isRecording && <RealtimeAssistantController />}
 
         {/* Recording controls - only show when permissions are granted or already recording and not showing status messages */}
         {(hasMicrophone || isRecording) &&

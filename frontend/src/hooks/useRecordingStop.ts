@@ -12,6 +12,7 @@ import {
   applyPinnedSummaryLanguageToMeeting,
   detectAndCacheSummaryLanguage,
 } from '@/lib/summary-language-preferences';
+import { meetingIntelligenceService } from '@/services/meetingIntelligenceService';
 
 type SummaryStatus = 'idle' | 'processing' | 'summarizing' | 'regenerating' | 'completed' | 'error';
 
@@ -263,6 +264,32 @@ export function useRecordingStop(
           if (!meetingId) {
             console.error('No meeting_id in response:', responseData);
             throw new Error('No meeting ID received from save operation');
+          }
+
+          let intelligenceSettings = null;
+          try {
+            intelligenceSettings = await meetingIntelligenceService.getSettings();
+            if (intelligenceSettings.intelligentTranscriptEnabled && freshTranscripts.length > 0) {
+              setStatus(RecordingStatus.SAVING, 'Finalizing refined record...');
+              await meetingIntelligenceService.finalizeForMeeting(meetingId);
+            }
+          } catch (error) {
+            console.warn('Failed to finalize refined record:', error);
+            toast.warning('Meeting saved without a complete refined record', {
+              description: 'You can regenerate it from the meeting details page.',
+            });
+          }
+
+          try {
+            if (intelligenceSettings?.realtimeSummaryEnabled && freshTranscripts.length > 0) {
+              setStatus(RecordingStatus.SAVING, 'Finalizing realtime summary...');
+              await meetingIntelligenceService.finalizeRealtimeForMeeting(meetingId);
+            }
+          } catch (error) {
+            console.warn('Failed to finalize realtime summary:', error);
+            toast.warning('Meeting saved without a final realtime summary', {
+              description: 'You can regenerate it from the meeting details page.',
+            });
           }
 
           let shouldDetectSummaryLanguage = false;

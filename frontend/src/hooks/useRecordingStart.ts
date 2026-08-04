@@ -8,11 +8,18 @@ import { recordingService } from '@/services/recordingService';
 import Analytics from '@/lib/analytics';
 import { showRecordingNotification } from '@/lib/recordingNotification';
 import { toast } from 'sonner';
+import { ParakeetModelInfo } from '@/lib/parakeet';
 
 interface UseRecordingStartReturn {
   handleRecordingStart: () => Promise<void>;
   isAutoStarting: boolean;
 }
+
+const EMBEDDED_MODEL_COMMANDS: Record<string, { init: string; list: string }> = {
+  parakeet: { init: 'parakeet_init', list: 'parakeet_get_available_models' },
+  qwen3Asr: { init: 'qwen_asr_init', list: 'qwen_asr_get_available_models' },
+  senseVoice: { init: 'sense_voice_init', list: 'sense_voice_get_available_models' },
+};
 
 /**
  * Custom hook for managing recording start lifecycle.
@@ -34,8 +41,34 @@ export function useRecordingStart(
 
   const { clearTranscripts, setMeetingTitle } = useTranscripts();
   const { setIsMeetingActive } = useSidebar();
-  const { selectedDevices } = useConfig();
+  const { selectedDevices, transcriptModelConfig } = useConfig();
   const { setStatus } = useRecordingState();
+
+  // CoreML performs an expensive one-time ANE specialization. Start it as soon as
+  // the downloaded SenseVoice model becomes the active choice, then keep it resident.
+  useEffect(() => {
+    if (transcriptModelConfig.provider !== 'senseVoice') return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        await invoke('sense_voice_init');
+        const models = await invoke<ParakeetModelInfo[]>('sense_voice_get_available_models');
+        const ready = models.some(
+          model => model.name === transcriptModelConfig.model && model.status === 'Available'
+        );
+        if (ready && !cancelled) {
+          await invoke('sense_voice_load_model', { modelName: transcriptModelConfig.model });
+        }
+      } catch (error) {
+        if (!cancelled) console.warn('SenseVoice background preparation failed:', error);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [transcriptModelConfig.provider, transcriptModelConfig.model]);
 
   // Generate meeting title with timestamp
   const generateMeetingTitle = useCallback(() => {
@@ -49,44 +82,50 @@ export function useRecordingStart(
     return `Meeting ${day}_${month}_${year}_${hours}_${minutes}_${seconds}`;
   }, []);
 
-  // Check if Parakeet transcription model is ready
-  const checkParakeetReady = useCallback(async (): Promise<boolean> => {
+  // Check if the selected embedded transcription model is ready.
+  const checkLocalModelReady = useCallback(async (): Promise<boolean> => {
+    const commands = EMBEDDED_MODEL_COMMANDS[transcriptModelConfig.provider];
+    if (!commands) return true;
+
     try {
-      await invoke('parakeet_init');
-      const hasModels = await invoke<boolean>('parakeet_has_available_models');
-      return hasModels;
+      await invoke(commands.init);
+      const models = await invoke<ParakeetModelInfo[]>(commands.list);
+      return models.some(
+        model => model.name === transcriptModelConfig.model && model.status === 'Available'
+      );
     } catch (error) {
-      console.error('Failed to check Parakeet status:', error);
+      console.error('Failed to check local transcription model status:', error);
       return false;
     }
-  }, []);
+  }, [transcriptModelConfig.provider, transcriptModelConfig.model]);
 
-  // Check if any model is currently downloading
+  // Check whether the selected Parakeet model is currently downloading.
   const checkIfModelDownloading = useCallback(async (): Promise<boolean> => {
+    const commands = EMBEDDED_MODEL_COMMANDS[transcriptModelConfig.provider];
+    if (!commands) return false;
+
     try {
-      const models = await invoke<any[]>('parakeet_get_available_models');
+      const models = await invoke<ParakeetModelInfo[]>(commands.list);
       const isDownloading = models.some(m =>
-        m.status && (
-          typeof m.status === 'object'
-            ? 'Downloading' in m.status
-            : m.status === 'Downloading'
-        )
+        m.name === transcriptModelConfig.model &&
+        typeof m.status === 'object' &&
+        'Downloading' in m.status
       );
       return isDownloading;
     } catch (error) {
       console.error('Failed to check model download status:', error);
       return false; // Default to not downloading (will show error + modal)
     }
-  }, []);
+  }, [transcriptModelConfig.provider, transcriptModelConfig.model]);
 
   // Handle manual recording start (from button click)
   const handleRecordingStart = useCallback(async () => {
     try {
-      console.log('handleRecordingStart called - checking Parakeet model status');
+      console.log('handleRecordingStart called - checking local model status');
 
       // Check if Parakeet transcription model is ready before starting
-      const parakeetReady = await checkParakeetReady();
-      if (!parakeetReady) {
+      const localModelReady = await checkLocalModelReady();
+      if (!localModelReady) {
         const isDownloading = await checkIfModelDownloading();
         if (isDownloading) {
           toast.info('Model download in progress', {
@@ -106,7 +145,7 @@ export function useRecordingStart(
         return;
       }
 
-      console.log('Parakeet ready - setting up meeting title and state');
+      console.log('Transcription model ready - setting up meeting title and state');
 
       const randomTitle = generateMeetingTitle();
       setMeetingTitle(randomTitle);
@@ -124,9 +163,11 @@ export function useRecordingStart(
       console.log('Backend recording started successfully');
 
       // Update state after successful backend start
-      // Note: RECORDING status will be set by RecordingStateContext event listener
       console.log('Setting isRecordingState to true');
       setIsRecording(true); // This will also update the sidebar via the useEffect
+      // Update the shared UI state explicitly in case the backend event arrived
+      // before this page's listener finished subscribing.
+      setStatus(RecordingStatus.RECORDING);
       clearTranscripts(); // Clear previous transcripts when starting new recording
       setIsMeetingActive(true);
       Analytics.trackButtonClick('start_recording', 'home_page');
@@ -141,7 +182,7 @@ export function useRecordingStart(
       // Re-throw so RecordingControls can handle device-specific errors
       throw error;
     }
-  }, [generateMeetingTitle, setMeetingTitle, setIsRecording, clearTranscripts, setIsMeetingActive, checkParakeetReady, checkIfModelDownloading, selectedDevices, showModal, setStatus]);
+  }, [generateMeetingTitle, setMeetingTitle, setIsRecording, clearTranscripts, setIsMeetingActive, checkLocalModelReady, checkIfModelDownloading, selectedDevices, showModal, setStatus]);
 
   // Check for autoStartRecording flag and start recording automatically
   useEffect(() => {
@@ -154,8 +195,8 @@ export function useRecordingStart(
           sessionStorage.removeItem('autoStartRecording'); // Clear the flag
 
           // Check if Parakeet transcription model is ready before starting
-          const parakeetReady = await checkParakeetReady();
-          if (!parakeetReady) {
+          const localModelReady = await checkLocalModelReady();
+          if (!localModelReady) {
             const isDownloading = await checkIfModelDownloading();
             if (isDownloading) {
               toast.info('Model download in progress', {
@@ -193,9 +234,10 @@ export function useRecordingStart(
             console.log('Auto-start backend recording result:', result);
 
             // Update UI state after successful backend start
-            // Note: RECORDING status will be set by RecordingStateContext event listener
             setMeetingTitle(generatedMeetingTitle);
             setIsRecording(true);
+            // Keep auto-start UI consistent even if the start event was missed.
+            setStatus(RecordingStatus.RECORDING);
             clearTranscripts();
             setIsMeetingActive(true);
             Analytics.trackButtonClick('start_recording', 'sidebar_auto');
@@ -224,7 +266,7 @@ export function useRecordingStart(
     setIsRecording,
     clearTranscripts,
     setIsMeetingActive,
-    checkParakeetReady,
+    checkLocalModelReady,
     checkIfModelDownloading,
     showModal,
     setStatus,
@@ -238,12 +280,12 @@ export function useRecordingStart(
         return;
       }
 
-      console.log('Direct start from sidebar - checking Parakeet model status');
+      console.log('Direct start from sidebar - checking local model status');
       setIsAutoStarting(true);
 
       // Check if Parakeet transcription model is ready before starting
-      const parakeetReady = await checkParakeetReady();
-      if (!parakeetReady) {
+      const localModelReady = await checkLocalModelReady();
+      if (!localModelReady) {
         const isDownloading = await checkIfModelDownloading();
         if (isDownloading) {
           toast.info('Model download in progress', {
@@ -280,9 +322,10 @@ export function useRecordingStart(
         console.log('Backend recording result:', result);
 
         // Update UI state after successful backend start
-        // Note: RECORDING status will be set by RecordingStateContext event listener
         setMeetingTitle(generatedMeetingTitle);
         setIsRecording(true);
+        // Keep direct sidebar starts independent of event subscription timing.
+        setStatus(RecordingStatus.RECORDING);
         clearTranscripts();
         setIsMeetingActive(true);
         Analytics.trackButtonClick('start_recording', 'sidebar_direct');
@@ -313,7 +356,7 @@ export function useRecordingStart(
     setIsRecording,
     clearTranscripts,
     setIsMeetingActive,
-    checkParakeetReady,
+    checkLocalModelReady,
     checkIfModelDownloading,
     showModal,
     setStatus,

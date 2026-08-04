@@ -1,0 +1,315 @@
+use super::{
+    settings::{load_assistant_settings, AssistantModelMode},
+    AssistantSuggestionRequest, AssistantSuggestionResponse, AssistantTranscript,
+};
+use crate::database::repositories::setting::SettingsRepository;
+use crate::summary::llm_client::{generate_summary, LLMProvider};
+use crate::summary::processor::clean_llm_markdown_output;
+use once_cell::sync::Lazy;
+use reqwest::Client;
+use sqlx::SqlitePool;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager, Runtime};
+use tokio_util::sync::CancellationToken;
+
+const MAX_CONTEXT_CHARS: usize = 12_000;
+const MAX_TRANSCRIPTS: usize = 200;
+const SUGGESTION_MAX_TOKENS: u32 = 160;
+
+static ACTIVE_GENERATION: Lazy<Mutex<Option<(String, CancellationToken)>>> =
+    Lazy::new(|| Mutex::new(None));
+
+struct LlmRuntimeConfig {
+    provider: LLMProvider,
+    model: String,
+    api_key: String,
+    ollama_endpoint: Option<String>,
+    custom_openai_endpoint: Option<String>,
+    app_data_dir: Option<PathBuf>,
+}
+
+pub async fn generate_suggestion<R: Runtime>(
+    app: &AppHandle<R>,
+    pool: &SqlitePool,
+    request: AssistantSuggestionRequest,
+) -> Result<AssistantSuggestionResponse, String> {
+    validate_request(&request)?;
+    let context = build_conversation_context(&request.transcripts, MAX_CONTEXT_CHARS);
+    if context.trim().is_empty() {
+        return Err("No transcript context is available for a suggestion".to_string());
+    }
+
+    let cancellation_token = register_generation(&request.request_id);
+    let result = async {
+        let assistant_settings = load_assistant_settings(app).await;
+        let profile = assistant_settings
+            .profile(&request.profile)
+            .ok_or_else(|| format!("Assistant profile '{}' no longer exists", request.profile))?;
+        let config = load_llm_config(app, pool, profile).await?;
+        let system_prompt = profile.system_prompt.clone();
+        let user_prompt = build_user_prompt(&context);
+        let client = Client::new();
+
+        generate_summary(
+            &client,
+            &config.provider,
+            &config.model,
+            &config.api_key,
+            &system_prompt,
+            &user_prompt,
+            config.ollama_endpoint.as_deref(),
+            config.custom_openai_endpoint.as_deref(),
+            Some(SUGGESTION_MAX_TOKENS),
+            Some(0.35),
+            Some(0.9),
+            config.app_data_dir.as_ref(),
+            Some(&cancellation_token),
+        )
+        .await
+    }
+    .await;
+
+    cleanup_generation(&request.request_id);
+    let suggestion = clean_llm_markdown_output(&result?);
+    if suggestion.is_empty() {
+        return Err("The assistant returned an empty suggestion".to_string());
+    }
+
+    Ok(AssistantSuggestionResponse {
+        request_id: request.request_id,
+        profile: request.profile,
+        trigger: request.trigger,
+        suggestion,
+    })
+}
+
+pub fn cancel_generation() -> bool {
+    let Ok(mut active) = ACTIVE_GENERATION.lock() else {
+        return false;
+    };
+    if let Some((_, token)) = active.take() {
+        token.cancel();
+        true
+    } else {
+        false
+    }
+}
+
+fn register_generation(request_id: &str) -> CancellationToken {
+    let token = CancellationToken::new();
+    if let Ok(mut active) = ACTIVE_GENERATION.lock() {
+        if let Some((_, previous)) = active.replace((request_id.to_string(), token.clone())) {
+            previous.cancel();
+        }
+    }
+    token
+}
+
+fn cleanup_generation(request_id: &str) {
+    if let Ok(mut active) = ACTIVE_GENERATION.lock() {
+        if active
+            .as_ref()
+            .is_some_and(|(active_request_id, _)| active_request_id == request_id)
+        {
+            active.take();
+        }
+    }
+}
+
+async fn load_llm_config<R: Runtime>(
+    app: &AppHandle<R>,
+    pool: &SqlitePool,
+    profile: &super::settings::AssistantProfileSettings,
+) -> Result<LlmRuntimeConfig, String> {
+    let setting = SettingsRepository::get_model_config(pool)
+        .await
+        .map_err(|error| format!("Failed to read model provider configuration: {error}"))?
+        .ok_or_else(|| "Configure a model provider before enabling the assistant".to_string())?;
+    let (provider_name, model_override) = match profile.model_mode {
+        AssistantModelMode::FollowSummary => (setting.provider.clone(), None),
+        AssistantModelMode::Custom => (
+            profile
+                .provider
+                .clone()
+                .ok_or_else(|| "Assistant model provider is not configured".to_string())?,
+            Some(
+                profile
+                    .model
+                    .clone()
+                    .ok_or_else(|| "Assistant model is not configured".to_string())?,
+            ),
+        ),
+    };
+    let provider = LLMProvider::from_str(&provider_name)?;
+
+    let mut model = model_override.clone().unwrap_or(setting.model);
+    let mut custom_openai_endpoint = None;
+    let mut api_key = String::new();
+
+    if provider == LLMProvider::CustomOpenAI {
+        if model_override.is_some() {
+            custom_openai_endpoint = profile.custom_openai_base_url.clone();
+            api_key = profile.custom_openai_api_key.clone().unwrap_or_default();
+        } else {
+            let custom = SettingsRepository::get_custom_openai_config(pool)
+                .await
+                .map_err(|error| format!("Failed to read custom OpenAI configuration: {error}"))?
+                .ok_or_else(|| "Custom OpenAI is selected but is not configured".to_string())?;
+            model = custom.model;
+            api_key = custom.api_key.unwrap_or_default();
+            custom_openai_endpoint = Some(custom.endpoint);
+        }
+        if custom_openai_endpoint.is_none() {
+            return Err("Assistant Custom OpenAI base URL is not configured".to_string());
+        }
+    } else if provider == LLMProvider::Ollama {
+        api_key = SettingsRepository::get_api_key(pool, &provider_name)
+            .await
+            .map_err(|error| format!("Failed to read the assistant Ollama API key: {error}"))?
+            .unwrap_or_default();
+    } else if !matches!(&provider, LLMProvider::Ollama | LLMProvider::BuiltInAI) {
+        api_key = SettingsRepository::get_api_key(pool, &provider_name)
+            .await
+            .map_err(|error| format!("Failed to read the assistant API key: {error}"))?
+            .filter(|key| !key.trim().is_empty())
+            .ok_or_else(|| format!("API key not found for {provider_name}"))?;
+    }
+
+    Ok(LlmRuntimeConfig {
+        provider,
+        model,
+        api_key,
+        ollama_endpoint: setting.ollama_endpoint,
+        custom_openai_endpoint,
+        app_data_dir: app.path().app_data_dir().ok(),
+    })
+}
+
+fn validate_request(request: &AssistantSuggestionRequest) -> Result<(), String> {
+    if request.request_id.trim().is_empty() {
+        return Err("Assistant request ID cannot be empty".to_string());
+    }
+    if request.transcripts.is_empty() {
+        return Err("At least one transcript is required".to_string());
+    }
+    if request.transcripts.len() > MAX_TRANSCRIPTS {
+        return Err(format!(
+            "Too many transcript segments: {} (maximum {})",
+            request.transcripts.len(),
+            MAX_TRANSCRIPTS
+        ));
+    }
+    Ok(())
+}
+
+fn build_user_prompt(context: &str) -> String {
+    format!("Conversation transcript:\n{context}")
+}
+
+fn build_conversation_context(transcripts: &[AssistantTranscript], max_chars: usize) -> String {
+    let mut lines = Vec::new();
+    let mut char_count = 0;
+
+    for transcript in transcripts.iter().rev() {
+        let text = transcript.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let speaker = match transcript.source {
+            crate::audio::recording_state::TranscriptSource::Microphone => "MIC",
+            crate::audio::recording_state::TranscriptSource::SystemAudio => "SPEAKER",
+        };
+        let line = format!(
+            "[{:.1}-{:.1}] {speaker}: {text}",
+            transcript.audio_start_time, transcript.audio_end_time
+        );
+        let line_chars = line.chars().count() + 1;
+        if !lines.is_empty() && char_count + line_chars > max_chars {
+            break;
+        }
+        char_count += line_chars;
+        lines.push(line);
+    }
+
+    lines.reverse();
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assistant::settings::AssistantSettings;
+    use crate::audio::recording_state::TranscriptSource;
+
+    fn transcript(
+        source: TranscriptSource,
+        text: &str,
+        start: f64,
+        end: f64,
+    ) -> AssistantTranscript {
+        AssistantTranscript {
+            source,
+            text: text.to_string(),
+            audio_start_time: start,
+            audio_end_time: end,
+        }
+    }
+
+    #[test]
+    fn context_uses_role_labels_without_trigger_specific_markers() {
+        let context = build_conversation_context(
+            &[
+                transcript(
+                    TranscriptSource::Microphone,
+                    "I work on search systems",
+                    1.0,
+                    3.0,
+                ),
+                transcript(
+                    TranscriptSource::SystemAudio,
+                    "How did you measure quality?",
+                    35.0,
+                    38.0,
+                ),
+            ],
+            MAX_CONTEXT_CHARS,
+        );
+
+        assert!(context.contains("MIC: I work on search systems"));
+        assert!(context.contains("SPEAKER: How did you measure quality?"));
+        assert!(!context.contains("[FOCUS]"));
+    }
+
+    #[test]
+    fn context_keeps_the_newest_segments_within_the_limit() {
+        let context = build_conversation_context(
+            &[
+                transcript(TranscriptSource::Microphone, "old response", 1.0, 2.0),
+                transcript(TranscriptSource::SystemAudio, "latest question", 3.0, 4.0),
+            ],
+            45,
+        );
+
+        assert!(!context.contains("old response"));
+        assert!(context.contains("latest question"));
+    }
+
+    #[test]
+    fn user_prompt_only_wraps_the_transcript() {
+        assert_eq!(
+            build_user_prompt("[1.0-2.0] SPEAKER: Hello"),
+            "Conversation transcript:\n[1.0-2.0] SPEAKER: Hello"
+        );
+    }
+
+    #[test]
+    fn custom_prompt_is_resolved_from_assistant_settings() {
+        let mut settings = AssistantSettings::default();
+        settings.profiles[0].system_prompt = "Answer as a systems candidate.".to_string();
+        assert_eq!(
+            settings.profile("interview").unwrap().system_prompt,
+            "Answer as a systems candidate."
+        );
+    }
+}

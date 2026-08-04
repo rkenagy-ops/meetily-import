@@ -5,6 +5,10 @@ import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import { X, Download, Check, Loader2, ArrowBigDownDash } from 'lucide-react';
 import { getDownloadTotalMb } from '@/lib/onboarding-summary-model';
+import {
+  getModelDisplayName,
+  getParakeetModelSizeMb,
+} from '@/lib/parakeet';
 
 interface DownloadProgress {
   modelName: string;
@@ -230,13 +234,14 @@ export function useDownloadProgressToast() {
       status?: string;
     }>('parakeet-model-download-progress', (event) => {
       const { modelName, progress, downloaded_mb, total_mb, speed_mbps, status } = event.payload;
+      const configuredSizeMb = getParakeetModelSizeMb(modelName);
 
       const downloadData: DownloadProgress = {
         modelName,
-        displayName: 'Transcription Model (Parakeet)',
+        displayName: `Parakeet: ${getModelDisplayName(modelName)}`,
         progress,
         downloadedMb: downloaded_mb ?? 0,
-        totalMb: total_mb ?? 670,
+        totalMb: total_mb ?? configuredSizeMb,
         speedMbps: speed_mbps ?? 0,
         status: status === 'cancelled'
           ? 'cancelled'
@@ -258,12 +263,13 @@ export function useDownloadProgressToast() {
       'parakeet-model-download-complete',
       (event) => {
         const { modelName } = event.payload;
+        const totalMb = getParakeetModelSizeMb(modelName);
         const downloadData: DownloadProgress = {
           modelName,
-          displayName: 'Transcription Model (Parakeet)',
+          displayName: `Parakeet: ${getModelDisplayName(modelName)}`,
           progress: 100,
-          downloadedMb: 670,
-          totalMb: 670,
+          downloadedMb: totalMb,
+          totalMb,
           speedMbps: 0,
           status: 'completed',
         };
@@ -277,12 +283,13 @@ export function useDownloadProgressToast() {
       'parakeet-model-download-error',
       (event) => {
         const { modelName, error } = event.payload;
+        const totalMb = getParakeetModelSizeMb(modelName);
         const downloadData: DownloadProgress = {
           modelName,
-          displayName: 'Transcription Model (Parakeet)',
+          displayName: `Parakeet: ${getModelDisplayName(modelName)}`,
           progress: 0,
           downloadedMb: 0,
-          totalMb: 670,
+          totalMb,
           speedMbps: 0,
           status: 'error',
           error: categorizeError(error),
@@ -290,6 +297,65 @@ export function useDownloadProgressToast() {
         updateDownload(modelName, downloadData);
         // Clean up after 11 seconds (error toast duration is 10s + 1s buffer)
         cleanupDownload(modelName, 11000);
+      }
+    );
+
+    return () => {
+      unlistenProgress.then((fn) => fn());
+      unlistenComplete.then((fn) => fn());
+      unlistenError.then((fn) => fn());
+    };
+  }, [updateDownload, cleanupDownload]);
+
+  // Listen to Qwen3-ASR download events so progress survives closing Settings.
+  useEffect(() => {
+    const unlistenProgress = listen<{
+      modelName: string;
+      progress: number;
+      downloaded_mb: number;
+      total_mb: number;
+      speed_mbps: number;
+    }>('qwen-asr-model-download-progress', ({ payload }) => {
+      updateDownload(payload.modelName, {
+        modelName: payload.modelName,
+        displayName: 'Qwen3-ASR 0.6B Int8',
+        progress: payload.progress,
+        downloadedMb: payload.downloaded_mb,
+        totalMb: payload.total_mb,
+        speedMbps: payload.speed_mbps,
+        unitLabel: 'MiB',
+        status: payload.progress >= 100 ? 'completed' : 'downloading',
+      });
+    });
+
+    const unlistenComplete = listen<{ modelName: string }>(
+      'qwen-asr-model-download-complete',
+      ({ payload }) => {
+        updateDownload(payload.modelName, {
+          modelName: payload.modelName,
+          displayName: 'Qwen3-ASR 0.6B Int8',
+          progress: 100,
+          downloadedMb: 941.4,
+          totalMb: 941.4,
+          speedMbps: 0,
+          unitLabel: 'MiB',
+          status: 'completed',
+        });
+        cleanupDownload(payload.modelName, 4000);
+      }
+    );
+
+    const unlistenError = listen<{ modelName: string; error: string }>(
+      'qwen-asr-model-download-error',
+      ({ payload }) => {
+        const cancelled = payload.error.toLowerCase().includes('cancelled');
+        updateDownload(payload.modelName, {
+          modelName: payload.modelName,
+          displayName: 'Qwen3-ASR 0.6B Int8',
+          status: cancelled ? 'cancelled' : 'error',
+          error: cancelled ? undefined : categorizeError(payload.error),
+        });
+        cleanupDownload(payload.modelName, cancelled ? 6000 : 11000);
       }
     );
 

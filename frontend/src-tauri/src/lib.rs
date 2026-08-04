@@ -36,6 +36,7 @@ pub(crate) use perf_trace;
 
 // Declare audio module
 pub mod analytics;
+pub mod assistant;
 pub mod api;
 pub mod audio;
 pub mod config;
@@ -47,8 +48,12 @@ pub mod onboarding;
 pub mod openai;
 pub mod anthropic;
 pub mod groq;
+pub mod meeting_intelligence;
 pub mod openrouter;
 pub mod parakeet_engine;
+pub mod qwen_asr_engine;
+pub mod sense_voice_engine;
+mod sherpa_provider;
 pub mod state;
 pub mod summary;
 pub mod tray;
@@ -471,6 +476,20 @@ pub fn run() {
                 }
             });
 
+            qwen_asr_engine::commands::set_models_directory(&_app.handle());
+            tauri::async_runtime::spawn(async {
+                if let Err(e) = qwen_asr_engine::commands::qwen_asr_init().await {
+                    log::error!("Failed to initialize Qwen3-ASR engine on startup: {}", e);
+                }
+            });
+
+            sense_voice_engine::commands::set_models_directory(&_app.handle());
+            tauri::async_runtime::spawn(async {
+                if let Err(e) = sense_voice_engine::commands::sense_voice_init().await {
+                    log::error!("Failed to initialize SenseVoice engine on startup: {}", e);
+                }
+            });
+
             // Initialize ModelManager for summary engine (async, non-blocking)
             let app_handle_for_model_manager = _app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -513,12 +532,16 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
+                if window.label() == "main" || window.label() == "realtime-assistant" {
                     api.prevent_close();
                     if let Err(e) = window.hide() {
-                        log::error!("Failed to hide main window on close request: {}", e);
+                        log::error!(
+                            "Failed to hide {} window on close request: {}",
+                            window.label(),
+                            e
+                        );
                     } else {
-                        log::info!("Main window hidden to tray on close request");
+                        log::info!("{} window hidden on close request", window.label());
                     }
                 }
             }
@@ -555,6 +578,20 @@ pub fn run() {
             analytics::commands::track_analytics_enabled,
             analytics::commands::track_analytics_disabled,
             analytics::commands::track_analytics_transparency_viewed,
+            assistant::commands::api_generate_assistant_suggestion,
+            assistant::commands::api_cancel_assistant_suggestion,
+            assistant::commands::api_get_assistant_settings,
+            assistant::commands::api_save_assistant_settings,
+            meeting_intelligence::commands::api_get_meeting_intelligence_settings,
+            meeting_intelligence::commands::api_save_meeting_intelligence_settings,
+            meeting_intelligence::commands::api_generate_intelligent_transcript,
+            meeting_intelligence::commands::api_get_intelligent_transcript,
+            meeting_intelligence::commands::api_regenerate_intelligent_transcript,
+            meeting_intelligence::commands::api_finalize_intelligent_transcript,
+            meeting_intelligence::commands::api_generate_realtime_summary,
+            meeting_intelligence::commands::api_get_realtime_summary,
+            meeting_intelligence::commands::api_regenerate_realtime_summary,
+            meeting_intelligence::commands::api_finalize_realtime_summary,
             whisper_engine::commands::whisper_init,
             whisper_engine::commands::whisper_get_available_models,
             whisper_engine::commands::whisper_load_model,
@@ -582,6 +619,30 @@ pub fn run() {
             parakeet_engine::commands::parakeet_cancel_download,
             parakeet_engine::commands::parakeet_delete_corrupted_model,
             parakeet_engine::commands::open_parakeet_models_folder,
+            // Qwen3-ASR engine commands
+            qwen_asr_engine::commands::qwen_asr_init,
+            qwen_asr_engine::commands::qwen_asr_get_available_models,
+            qwen_asr_engine::commands::qwen_asr_load_model,
+            qwen_asr_engine::commands::qwen_asr_get_current_model,
+            qwen_asr_engine::commands::qwen_asr_is_model_loaded,
+            qwen_asr_engine::commands::qwen_asr_validate_model_ready,
+            qwen_asr_engine::commands::qwen_asr_transcribe_audio,
+            qwen_asr_engine::commands::qwen_asr_download_model,
+            qwen_asr_engine::commands::qwen_asr_cancel_download,
+            qwen_asr_engine::commands::qwen_asr_delete_model,
+            qwen_asr_engine::commands::open_qwen_asr_models_folder,
+            // SenseVoice engine commands
+            sense_voice_engine::commands::sense_voice_init,
+            sense_voice_engine::commands::sense_voice_get_available_models,
+            sense_voice_engine::commands::sense_voice_load_model,
+            sense_voice_engine::commands::sense_voice_get_current_model,
+            sense_voice_engine::commands::sense_voice_is_model_loaded,
+            sense_voice_engine::commands::sense_voice_validate_model_ready,
+            sense_voice_engine::commands::sense_voice_transcribe_audio,
+            sense_voice_engine::commands::sense_voice_download_model,
+            sense_voice_engine::commands::sense_voice_cancel_download,
+            sense_voice_engine::commands::sense_voice_delete_model,
+            sense_voice_engine::commands::open_sense_voice_models_folder,
             // Parallel processing commands
             whisper_engine::parallel_commands::initialize_parallel_processor,
             whisper_engine::parallel_commands::start_parallel_processing,

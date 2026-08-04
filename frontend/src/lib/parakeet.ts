@@ -8,6 +8,7 @@ export interface ParakeetModelInfo {
   status: ModelStatus;
   description?: string;
   quantization: QuantizationType;
+  architecture?: 'Tdt' | 'Ctc';
 }
 
 export type QuantizationType = 'FP32' | 'Int8';
@@ -17,7 +18,7 @@ export type ProcessingSpeed = 'Slow' | 'Medium' | 'Fast' | 'Very Fast' | 'Ultra 
 export type ModelStatus =
   | 'Available'
   | 'Missing'
-  | { Downloading: number }
+  | { Downloading: number | { progress: number } }
   | { Error: string }
   | { Corrupted: { file_size: number; expected_min_size: number } };
 
@@ -35,6 +36,32 @@ export interface ModelDisplayInfo {
   tagline: string;
   recommended?: boolean;
   tier: 'fastest' | 'balanced' | 'precise';
+}
+
+export const PARAKEET_CTC_ZH_CN_MODEL = 'parakeet-ctc-0.6b-zh-cn-int8';
+
+export interface TranscriptionLanguageCapability {
+  allowsLanguageSelection: boolean;
+  displayName: string;
+  description: string;
+  analyticsLanguage: string;
+  supportedLanguageCodes?: readonly string[];
+}
+
+export const QWEN3_ASR_LANGUAGE_CODES = [
+  'auto', 'en', 'zh', 'yue', 'ar', 'de', 'fr', 'es', 'pt', 'id', 'it', 'ko',
+  'ru', 'th', 'vi', 'ja', 'tr', 'hi', 'ms', 'nl', 'sv', 'da', 'fi', 'pl',
+  'cs', 'fil', 'fa', 'el', 'hu', 'mk', 'ro',
+] as const;
+
+export const SENSE_VOICE_LANGUAGE_CODES = ['auto', 'zh', 'yue', 'en', 'ja', 'ko'] as const;
+
+export function supportsTranscriptionLanguage(
+  capability: TranscriptionLanguageCapability,
+  languageCode: string
+): boolean {
+  return !capability.supportedLanguageCodes
+    || capability.supportedLanguageCodes.includes(languageCode);
 }
 
 export const MODEL_DISPLAY_CONFIG: Record<string, ModelDisplayInfo> = {
@@ -56,6 +83,12 @@ export const MODEL_DISPLAY_CONFIG: Record<string, ModelDisplayInfo> = {
     icon: '🎯',
     tagline: '20x real-time • Higher accuracy',
     tier: 'precise'
+  },
+  [PARAKEET_CTC_ZH_CN_MODEL]: {
+    friendlyName: 'Mandarin CoreML',
+    icon: '中',
+    tagline: 'Experimental • Mandarin + English • Apple Silicon',
+    tier: 'balanced'
   }
 };
 
@@ -83,6 +116,13 @@ export const PARAKEET_MODEL_CONFIGS: Record<string, Partial<ParakeetModelInfo>> 
     accuracy: 'High',
     speed: 'Fast',
     quantization: 'FP32'
+  },
+  [PARAKEET_CTC_ZH_CN_MODEL]: {
+    description: 'CoreML model for Mandarin, English, and mixed Chinese-English speech',
+    size_mb: 582,
+    accuracy: 'High',
+    speed: 'Ultra Fast',
+    quantization: 'Int8'
   }
 };
 
@@ -105,6 +145,67 @@ export function getModelDisplayName(modelName: string): string {
 // Get model display info (icon, tagline, etc.)
 export function getModelDisplayInfo(modelName: string): ModelDisplayInfo | null {
   return MODEL_DISPLAY_CONFIG[modelName] || null;
+}
+
+export function getModelDownloadProgress(status: ModelStatus): number | null {
+  if (typeof status !== 'object' || !('Downloading' in status)) return null;
+  return typeof status.Downloading === 'number'
+    ? status.Downloading
+    : status.Downloading.progress;
+}
+
+export function getParakeetModelSizeMb(modelName: string): number {
+  return PARAKEET_MODEL_CONFIGS[modelName]?.size_mb ?? 0;
+}
+
+export function getTranscriptionLanguageCapability(
+  provider?: string,
+  modelName?: string
+): TranscriptionLanguageCapability {
+  if (provider === 'qwen3Asr') {
+    return {
+      allowsLanguageSelection: true,
+      displayName: 'Automatic or selected language',
+      description: 'Choose Chinese or another supported language to improve accuracy, or keep automatic detection for multilingual speech.',
+      analyticsLanguage: 'selected',
+      supportedLanguageCodes: QWEN3_ASR_LANGUAGE_CODES,
+    };
+  }
+
+  if (provider === 'senseVoice') {
+    return {
+      allowsLanguageSelection: false,
+      displayName: 'Automatic (Mandarin, Cantonese, English, Japanese, Korean)',
+      description: 'SenseVoice automatically detects Mandarin, Cantonese, English, Japanese, and Korean. Translation is not available.',
+      analyticsLanguage: 'auto',
+      supportedLanguageCodes: SENSE_VOICE_LANGUAGE_CODES,
+    };
+  }
+
+  if (provider !== 'parakeet') {
+    return {
+      allowsLanguageSelection: true,
+      displayName: '',
+      description: '',
+      analyticsLanguage: 'selected',
+    };
+  }
+
+  if (modelName === PARAKEET_CTC_ZH_CN_MODEL) {
+    return {
+      allowsLanguageSelection: false,
+      displayName: 'Mandarin Chinese + English',
+      description: 'Supports Mandarin Chinese, English, and mixed Chinese-English speech. Translation is not available.',
+      analyticsLanguage: 'zh-en',
+    };
+  }
+
+  return {
+    allowsLanguageSelection: false,
+    displayName: 'English',
+    description: 'This Parakeet model transcribes English. Language selection and translation are not available.',
+    analyticsLanguage: 'en',
+  };
 }
 
 export function getStatusColor(status: ModelStatus): string {
